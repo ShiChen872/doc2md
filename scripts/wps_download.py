@@ -31,6 +31,8 @@ from wps_to_md import (  # noqa: E402
     WpsError,
     extract_share_id as extract_share_id_strict,
     normalize_url as normalize_share_url,
+    share_id_candidates,
+    share_meta_error,
 )
 
 SAFE_NAME_RE = re.compile(r"[^\w.\u4e00-\u9fff\-]+")
@@ -52,9 +54,10 @@ def safe_name(name: str) -> str:
 
 
 def download_share(url: str, output: Path | None, *, auto_login: bool = True) -> Path:
-    from playwright.sync_api import sync_playwright
+    import contextlib
     import io
     import zipfile
+    from playwright.sync_api import sync_playwright
 
     import session as sess
 
@@ -82,33 +85,60 @@ def download_share(url: str, output: Path | None, *, auto_login: bool = True) ->
                 f"Run: {sys.executable} {SCRIPTS / 'wps_login.py'} '{url}'"
             )
 
-    with sync_playwright() as p:
+    def _close_quietly(b) -> None:
+        try:
+            b.close()
+        except Exception:
+            pass
+
+    with sync_playwright() as p, contextlib.ExitStack() as stack:
         browser = p.chromium.launch(channel="chrome", headless=True)
+        stack.callback(_close_quietly, browser)
         context = browser.new_context(storage_state=str(DEFAULT_STATE))
 
         meta = None
-        for mu in (
-            f"https://drive.kdocs.cn/api/v5/links/{sid}",
-            f"https://www.kdocs.cn/3rd/drive/api/v5/links/{sid}",
-            f"https://365.kdocs.cn/3rd/drive/api/v5/links/{sid}",
-        ):
-            r = context.request.get(
-                mu,
-                headers={
-                    "Accept": "application/json",
-                    "Referer": url,
-                    "Origin": "https://365.kdocs.cn",
-                },
-            )
-            if r.status == 200:
+        resolved_sid = sid
+        for cand in share_id_candidates(url):
+            for mu in (
+                f"https://drive.wps.cn/api/v5/links/{cand}?review=true",
+                f"https://365.kdocs.cn/3rd/drive/api/v5/links/{cand}",
+                f"https://www.kdocs.cn/3rd/drive/api/v5/links/{cand}",
+                f"https://drive.kdocs.cn/api/v5/links/{cand}",
+            ):
                 try:
-                    meta = r.json()
-                    break
+                    r = context.request.get(
+                        mu,
+                        headers={
+                            "Accept": "application/json",
+                            "Referer": url,
+                            "Origin": "https://365.kdocs.cn",
+                        },
+                        timeout=15000,
+                    )
                 except Exception:
                     continue
+                try:
+                    payload = r.json()
+                except Exception:
+                    payload = None
+                if r.status != 200:
+                    closed = share_meta_error(payload)
+                    if closed is not None:
+                        raise WpsDownloadError(str(closed))
+                    continue
+                if isinstance(payload, dict) and (
+                    (payload.get("fileinfo") or {}).get("id")
+                    or (payload.get("fileinfo") or {}).get("fname")
+                    or (payload.get("fileinfo") or {}).get("name")
+                ):
+                    meta = payload
+                    resolved_sid = cand
+                    break
+            if meta:
+                break
         if not meta:
-            browser.close()
             raise WpsDownloadError("Failed to load share meta. Re-run wps_login.py.")
+        sid = resolved_sid
 
         fi = meta.get("fileinfo") or {}
         file_id = str(fi.get("id") or "")
@@ -124,55 +154,64 @@ def download_share(url: str, output: Path | None, *, auto_login: bool = True) ->
 
         # Try Office download
         if file_id and group_id and not is_otl:
-            api = (
+            for api in (
+                f"https://365.kdocs.cn/3rd/drive/api/v5/groups/{group_id}/files/{file_id}/download"
+                "?isblocks=false&support_checksums=md5,sha1",
+                f"https://www.kdocs.cn/3rd/drive/api/v5/groups/{group_id}/files/{file_id}/download"
+                "?isblocks=false&support_checksums=md5,sha1",
                 f"https://drive.kdocs.cn/api/v5/groups/{group_id}/files/{file_id}/download"
-                f"?isblocks=false&support_checksums=md5,sha1"
-            )
-            r = context.request.get(
-                api,
-                headers={
-                    "Accept": "application/json",
-                    "Referer": url,
-                    "Origin": "https://365.kdocs.cn",
-                },
-            )
-            if r.status == 200:
+                "?isblocks=false&support_checksums=md5,sha1",
+            ):
+                try:
+                    r = context.request.get(
+                        api,
+                        headers={
+                            "Accept": "application/json",
+                            "Referer": url,
+                            "Origin": "https://365.kdocs.cn",
+                        },
+                        timeout=15000,
+                    )
+                except Exception:
+                    continue
+                if r.status != 200:
+                    continue
                 payload = r.json()
                 dl_url = payload.get("url") or (payload.get("data") or {}).get("url")
-                if dl_url:
-                    fr = context.request.get(dl_url)
-                    if fr.status == 200:
-                        data = fr.body()
-                        out.parent.mkdir(parents=True, exist_ok=True)
-                        # fix extension if needed
-                        if out.suffix.lower() in {"", ".bin"}:
-                            ext = "bin"
-                            if sess.looks_like_pdf(data):
-                                ext = "pdf"
-                            elif sess.looks_like_zip(data):
-                                try:
-                                    with zipfile.ZipFile(io.BytesIO(data)) as z:
-                                        names = z.namelist()
-                                    if any(n.startswith("word/") for n in names):
-                                        ext = "docx"
-                                    elif any(n.startswith("ppt/") for n in names):
-                                        ext = "pptx"
-                                    elif any(n.startswith("xl/") for n in names):
-                                        ext = "xlsx"
-                                except Exception:
+                if not dl_url:
+                    continue
+                fr = context.request.get(dl_url, timeout=60000)
+                if fr.status == 200:
+                    data = fr.body()
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    # fix extension if needed
+                    if out.suffix.lower() in {"", ".bin"}:
+                        ext = "bin"
+                        if sess.looks_like_pdf(data):
+                            ext = "pdf"
+                        elif sess.looks_like_zip(data):
+                            try:
+                                with zipfile.ZipFile(io.BytesIO(data)) as z:
+                                    names = z.namelist()
+                                if any(n.startswith("word/") for n in names):
                                     ext = "docx"
-                            out = out.with_suffix(f".{ext}")
-                        out.write_bytes(data)
-                        browser.close()
-                        print("OK")
-                        print(f"url: {url}")
-                        print(f"file_id: {file_id}")
-                        print(f"group_id: {group_id}")
-                        print(f"name: {name}")
-                        print(f"output: {out}")
-                        print(f"size_bytes: {out.stat().st_size}")
-                        print("mode: office")
-                        return out
+                                elif any(n.startswith("ppt/") for n in names):
+                                    ext = "pptx"
+                                elif any(n.startswith("xl/") for n in names):
+                                    ext = "xlsx"
+                            except Exception:
+                                ext = "docx"
+                        out = out.with_suffix(f".{ext}")
+                    out.write_bytes(data)
+                    print("OK")
+                    print(f"url: {url}")
+                    print(f"file_id: {file_id}")
+                    print(f"group_id: {group_id}")
+                    print(f"name: {name}")
+                    print(f"output: {out}")
+                    print(f"size_bytes: {out.stat().st_size}")
+                    print("mode: office")
+                    return out
 
         # OTL capture
         otl_bytes: dict[str, bytes | None] = {"data": None}

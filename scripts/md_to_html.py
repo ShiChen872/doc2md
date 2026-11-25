@@ -512,6 +512,12 @@ def build_sidecar_html(md_text: str, *, fallback_title: str = "document") -> str
         "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n"
         '<meta charset="utf-8"/>\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1"/>\n'
+        '<meta http-equiv="Content-Security-Policy" content="'
+        "default-src 'none'; img-src 'self' file: data: https:; "
+        "media-src 'self' file:; style-src 'unsafe-inline'; "
+        "font-src 'none'; script-src 'none'; object-src 'none'; "
+        "base-uri 'none'; form-action 'none'"
+        '"/>\n'
         f"<title>{safe_title}</title>\n"
         f"<style>{SCREEN_CSS}</style>\n"
         "</head>\n<body>\n"

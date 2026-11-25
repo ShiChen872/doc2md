@@ -200,3 +200,5 @@ def test_deck_html_cards_put_image_above_notes():
     first = html.split("第二页")[0]
     assert first.index("slide_001.png") < first.index("开场")
     assert "deck-notes" in html
+    assert 'http-equiv="Content-Security-Policy"' in html
+    assert "script-src 'none'" in html

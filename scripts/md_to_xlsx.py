@@ -73,8 +73,25 @@ def iter_markdown_tables(md_text: str) -> list[tuple[str, list[list[str]]]]:
     heading = ""
     lines = (md_text or "").splitlines()
     i = 0
+    fence_char = ""
+    fence_len = 0
     while i < len(lines):
-        h2 = _H2_RE.match(lines[i].strip())
+        stripped = lines[i].strip()
+        fence = re.match(r"^(`{3,}|~{3,})", stripped)
+        if fence:
+            tok = fence.group(1)
+            if not fence_char:
+                fence_char, fence_len = tok[0], len(tok)
+                i += 1
+                continue
+            if tok[0] == fence_char and len(tok) >= fence_len and stripped == tok[0] * len(tok):
+                fence_char, fence_len = "", 0
+                i += 1
+                continue
+        if fence_char:
+            i += 1
+            continue
+        h2 = _H2_RE.match(stripped)
         if h2:
             heading = h2.group(1).strip()
         if not _is_pipe_row(lines[i]):

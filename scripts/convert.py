@@ -487,7 +487,6 @@ def convert(
         input_path.suffix.lower() == ".json"
         and '"schemaVersion"' in input_path.read_text(encoding="utf-8", errors="ignore")[:2000]
     ):
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
         from otl_to_md import convert_file
 
         return convert_file(input_path, output_path, assets_dir=assets_dir)
@@ -549,6 +548,28 @@ def convert(
             text, pptx_count = convert_pptx_as_slides(
                 work_path, assets_dir, rel_prefix, clear=False
             )
+        elif suffix == ".pdf":
+            page_texts = analyze_pdf_pages(input_path)
+            sparse_pages = [pn for pn, n in page_texts if n < 10]
+            if sparse_pages and len(sparse_pages) == len(page_texts):
+                # Fully scanned PDF: render + OCR is the body; skip markitdown
+                # and embedded image extraction (would duplicate the page render).
+                scan = ocr_pdf_pages(input_path, sparse_pages, assets_dir, rel_prefix)
+                text = build_scan_markdown(stem, scan)
+                pdf_count = len(scan)
+            else:
+                result = md.convert(str(work_path), keep_data_uris=True)
+                text = result.text_content or ""
+                text, uri_count = extract_data_uris(text, assets_dir, rel_prefix)
+                page_images = extract_pdf_images(input_path, assets_dir, rel_prefix)
+                pdf_count = sum(len(refs) for _, refs in page_images)
+                text = inject_pdf_images(text, page_images)
+                if sparse_pages:
+                    scan = ocr_pdf_pages(
+                        input_path, sparse_pages, assets_dir, rel_prefix
+                    )
+                    text = inject_pdf_scan_ocr(text, scan)
+                    pdf_count += len(scan)
         else:
             # keep_data_uris must be passed to convert(), not __init__
             legacy = input_path.suffix.lower() in LEGACY_OFFICE_SUFFIXES and kind is None
@@ -582,26 +603,6 @@ def convert(
                 if ole_rels:
                     body = "\n\n".join(f"![]({rel})" for rel in ole_rels)
                     text = text.rstrip() + "\n\n## 内嵌图片\n\n" + body + "\n"
-
-        if suffix == ".pdf":
-            page_texts = analyze_pdf_pages(input_path)
-            sparse_pages = [pn for pn, n in page_texts if n < 10]
-            if sparse_pages and len(sparse_pages) == len(page_texts):
-                # Fully scanned PDF: render + OCR is the body; skip embedded
-                # image extraction (would duplicate the page render).
-                scan = ocr_pdf_pages(input_path, sparse_pages, assets_dir, rel_prefix)
-                text = build_scan_markdown(stem, scan)
-                pdf_count = len(scan)
-            else:
-                page_images = extract_pdf_images(input_path, assets_dir, rel_prefix)
-                pdf_count = sum(len(refs) for _, refs in page_images)
-                text = inject_pdf_images(text, page_images)
-                if sparse_pages:
-                    scan = ocr_pdf_pages(
-                        input_path, sparse_pages, assets_dir, rel_prefix
-                    )
-                    text = inject_pdf_scan_ocr(text, scan)
-                    pdf_count += len(scan)
     finally:
         if holder is not None:
             holder.cleanup()

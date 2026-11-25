@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
+import html as html_lib
 import json
 import re
 import sys
@@ -1095,8 +1097,10 @@ def _render_inline_piece(insert: str, attributes: dict[str, Any]) -> str:
         text = f"**{text}**"
     link = attributes.get("link")
     if link:
-        label = text or _escape_markdown(unquote(str(link)))
-        text = f"[{label}]({unquote(str(link))})"
+        raw_url = str(link).strip()
+        label = text or _escape_markdown(unquote(raw_url))
+        safe_url = raw_url.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+        text = f"[{label}]({safe_url})"
     return text
 
 
@@ -1156,14 +1160,16 @@ def render_iframe_markdown(
         return ""
     h = height if isinstance(height, int) and 120 <= height <= 2000 else 450
     pad = " " * indent
+    safe_src = html_lib.escape(url, quote=True)
+    safe_href = url.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
     # width+height avoid collapsed strips in MD previewers; allowfullscreen for normal playback
     iframe = (
-        f'{pad}<iframe src="{url}" width="100%" height="{h}" '
+        f'{pad}<iframe src="{safe_src}" width="100%" height="{h}" '
         f'style="max-width:100%;aspect-ratio:16/9;border:0;" '
         f'allowfullscreen loading="lazy" referrerpolicy="no-referrer-when-downgrade">'
         f"</iframe>"
     )
-    link = f"{pad}[打开视频]({url})"
+    link = f"{pad}[打开视频]({safe_href})"
     return f"{iframe}\n\n{link}"
 
 
@@ -1276,6 +1282,14 @@ def _render_list_item(block: dict[str, Any], indent: int = 0) -> str:
     return first
 
 
+def _fenced_code(body: str, language: str = "", indent: int = 0) -> str:
+    fence = "```"
+    while fence in body or fence in language:
+        fence += "`"
+    pad = " " * indent
+    return f"{pad}{fence}{language}\n{body}\n{pad}{fence}"
+
+
 def _render_isv(block: dict[str, Any], indent: int = 0) -> str:
     snapshot = block.get("snapshot") or {}
     block_type_id = snapshot.get("block_type_id") or ""
@@ -1293,7 +1307,7 @@ def _render_isv(block: dict[str, Any], indent: int = 0) -> str:
     if block_type_id == "blk_631fefbbae02400430b8f9f4":
         mermaid = _clean_text(mermaid_src or data.get("data") or "", keep_newline=True)
         if mermaid:
-            return f"{' ' * indent}```mermaid\n{mermaid}\n{' ' * indent}```"
+            return _fenced_code(mermaid, "mermaid", indent=indent)
     return f"{' ' * indent}<!-- unsupported feishu block: isv {block_type_id} -->"
 
 
@@ -1328,7 +1342,7 @@ def _render_block(block: dict[str, Any], indent: int = 0) -> str:
             code = _clean_text(_render_inline_ops(block), keep_newline=True)
         if not code:
             return ""
-        return f"{' ' * indent}```{language}\n{code}\n{' ' * indent}```"
+        return _fenced_code(code, language, indent=indent)
 
     if block_type in {"quote_container", "callout", "quote"}:
         parts: list[str] = []
@@ -1641,8 +1655,16 @@ def share_to_markdown(
 
     last_err: Exception | None = None
     relogin = False
-    with sync_playwright() as p:
+
+    def _close_quietly(b: Any) -> None:
+        try:
+            b.close()
+        except Exception:
+            pass
+
+    with sync_playwright() as p, contextlib.ExitStack() as stack:
         browser = p.chromium.launch(channel="chrome", headless=headless)
+        stack.callback(_close_quietly, browser)
         context_kwargs: dict[str, Any] = {}
         if insecure:
             print(

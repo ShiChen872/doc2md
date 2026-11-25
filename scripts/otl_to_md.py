@@ -625,9 +625,13 @@ def otl_to_markdown(
                     return "".join(text_of(x) for x in n)
                 return ""
 
-            lines.append(f"```{lang}")
-            lines.append(text_of(node))
-            lines.append("```")
+            body = text_of(node)
+            fence = "```"
+            while fence in body or fence in lang:
+                fence += "`"
+            lines.append(f"{fence}{lang}")
+            lines.append(body)
+            lines.append(fence)
             lines.append("")
             return
 

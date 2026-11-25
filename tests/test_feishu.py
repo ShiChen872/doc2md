@@ -696,3 +696,30 @@ def test_interactive_feishu_login_is_invoked(monkeypatch):
     monkeypatch.setattr(ftm, "interactive_feishu_login", fake_login)
     ftm.interactive_feishu_login("https://x.feishu.cn/wiki/abc")
     assert calls["login"] == 1
+
+
+def test_link_preserves_encoded_parens_and_spaces():
+    out = ftm._render_inline_piece(
+        "doc",
+        {"link": "https://example.com/path%20(v1)/file%20name"},
+    )
+    assert out == "[doc](https://example.com/path%20%28v1%29/file%20name)"
+
+
+def test_code_block_expands_fence_when_body_contains_backticks():
+    md = ftm._render_block(
+        {
+            "id": "c1",
+            "type": "code",
+            "zone_state": {"all_text": "```python\nprint(1)\n```"},
+            "snapshot": {"type": "code", "language": "markdown"},
+            "children": [],
+        }
+    )
+    assert md.startswith("````markdown\n")
+    assert md.endswith("\n````")
+
+
+def test_render_iframe_escapes_src_attribute():
+    md = ftm.render_iframe_markdown('https://example.com/embed?q="a"&b=1')
+    assert '&quot;a&quot;' in md

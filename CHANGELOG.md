@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## v0.4.38
+
+- Nested expand keeps unique `{stem}` filenames in `{parent}_files/` when multiple cards share the same filename, and re-links existing originals when a converted child is reused.
+- Scanned PDFs skip `markitdown` / data-URI extraction, and `clear_generated_assets` now removes stale `pdf_p*` files on re-runs.
+- Feishu links keep percent-encoded spaces/parentheses intact; Feishu and OTL code blocks expand backtick fences dynamically; `render_iframe_markdown` and `md_to_html` escape attributes and enforce a script-blocking CSP.
+- `md_to_xlsx` skips tables inside fenced code blocks; `wps_download.py` aligns share-meta lookup, `wiki/l/0l` handling, and `linkClosed` detection with `wps_to_md.py`; Playwright browser sessions close reliably via `ExitStack`.
+
 ## v0.4.37
 
 - Nested expand keeps a downloaded Office original in `{parent}_files/` and links it after the Markdown. Preview-only and `.otl` children are not saved as originals.

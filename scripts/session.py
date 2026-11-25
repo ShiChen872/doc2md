@@ -21,6 +21,7 @@ GENERATED_ASSET_GLOBS = (
     "slide_*",
     "fig_*.png",
     "pic_*.png",
+    "pdf_p*",
 )
 
 

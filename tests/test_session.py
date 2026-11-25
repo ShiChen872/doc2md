@@ -81,11 +81,15 @@ def test_clear_generated_assets_skips_directories(tmp_path: Path):
     (assets / "page_001.png").write_bytes(b"user")
     (assets / "image_x").mkdir()
     (assets / "image_001.png").write_bytes(b"gen")
+    (assets / "pdf_p001_001.png").write_bytes(b"pdf-img")
+    (assets / "pdf_page_001.png").write_bytes(b"pdf-scan")
     (assets / "keep.txt").write_text("ok\n", encoding="utf-8")
     sess.clear_generated_assets(assets)
     assert (assets / "image_x").is_dir()
     assert not (assets / "image_001.png").exists()
     assert not (assets / "page_001.png").exists()
+    assert not (assets / "pdf_p001_001.png").exists()
+    assert not (assets / "pdf_page_001.png").exists()
     assert (assets / "keep.txt").read_text(encoding="utf-8") == "ok\n"
 
 

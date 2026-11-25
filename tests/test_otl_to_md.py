@@ -637,3 +637,15 @@ def test_convert_file_key_map_survives_table_skip(tmp_path: Path):
     assert (assets / "image_002.png").read_bytes().endswith(b"XXXX")
     m = re.search(r"!\[image 2\]\(([^)]+)\)", md)
     assert m and m.group(1).endswith("image_002.png")
+
+
+def test_code_block_expands_fence_for_backticks():
+    raw = _doc(
+        {
+            "type": "code_block",
+            "attrs": {"language": "markdown"},
+            "content": [_text_node("```bash\necho hi\n```")],
+        }
+    )
+    md = otl.otl_to_markdown(raw)
+    assert "````markdown\n```bash\necho hi\n```\n````" in md

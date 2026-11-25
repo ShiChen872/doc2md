@@ -908,3 +908,92 @@ def test_expand_nested_depth_zero_is_noop(tmp_path: Path):
     )
     assert reports == []
     assert "https://www.kdocs.cn/l/abc" in parent.read_text(encoding="utf-8")
+
+
+def test_expand_nested_keeps_distinct_originals_for_same_filename(tmp_path: Path):
+    parent = tmp_path / "导览.md"
+    parent.write_text(
+        "[附件.xlsx](https://www.kdocs.cn/l/first111)\n"
+        "[附件.xlsx](https://www.kdocs.cn/l/second22)\n",
+        encoding="utf-8",
+    )
+    raw = {
+        "content": {
+            "type": "doc",
+            "content": [
+                {
+                    "type": "WPSDocument",
+                    "attrs": {
+                        "wpsDocumentName": "附件.xlsx",
+                        "wpsDocumentLink": "https://www.kdocs.cn/l/first111",
+                        "wpsDocumentType": "xlsx",
+                    },
+                },
+                {
+                    "type": "WPSDocument",
+                    "attrs": {
+                        "wpsDocumentName": "附件.xlsx",
+                        "wpsDocumentLink": "https://www.kdocs.cn/l/second22",
+                        "wpsDocumentType": "xlsx",
+                    },
+                },
+            ],
+        }
+    }
+    staged = tmp_path / "stage"
+    staged.mkdir()
+
+    def fake_convert(url, dest, **kwargs):
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(f"> 来源: {url}\n", encoding="utf-8")
+        orig = staged / "附件.xlsx"
+        orig.write_bytes(b"FIRST" if "first111" in url else b"SECOND")
+        return {"mode": "office", "original_file": str(orig)}
+
+    wtm.expand_nested_otl_documents(
+        raw, parent, max_depth=1, visited=set(), convert_child=fake_convert
+    )
+    files_dir = tmp_path / "导览_files"
+    assert (files_dir / "附件.xlsx").read_bytes() == b"FIRST"
+    assert (files_dir / "附件_second22.xlsx").read_bytes() == b"SECOND"
+    text = parent.read_text(encoding="utf-8")
+    assert "（[原件](导览_files/附件.xlsx)）" in text
+    assert "（[原件](导览_files/附件_second22.xlsx)）" in text
+
+
+def test_expand_nested_reuse_also_links_existing_original(tmp_path: Path):
+    parent = tmp_path / "导览.md"
+    parent.write_text(
+        "[方案.pptx](https://www.kdocs.cn/l/reused01)\n",
+        encoding="utf-8",
+    )
+    nested = tmp_path / "导览_nested"
+    nested.mkdir()
+    (nested / "方案.md").write_text(
+        "> 来源: https://365.kdocs.cn/l/reused01\n\n# 方案\n",
+        encoding="utf-8",
+    )
+    files_dir = tmp_path / "导览_files"
+    files_dir.mkdir()
+    (files_dir / "方案.pptx").write_bytes(b"PK-existing")
+    raw = {
+        "content": {
+            "type": "WPSDocument",
+            "attrs": {
+                "wpsDocumentName": "方案.pptx",
+                "wpsDocumentLink": "https://www.kdocs.cn/l/reused01",
+                "wpsDocumentType": "pptx",
+            },
+        }
+    }
+    wtm.expand_nested_otl_documents(
+        raw,
+        parent,
+        max_depth=1,
+        visited=set(),
+        convert_child=lambda *a, **k: (_ for _ in ()).throw(AssertionError("should reuse")),
+    )
+    text = parent.read_text(encoding="utf-8")
+    assert "导览_nested/方案.md" in text
+    assert "（[原件](导览_files/方案.pptx)）" in text

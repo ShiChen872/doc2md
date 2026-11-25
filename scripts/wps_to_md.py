@@ -28,7 +28,9 @@ Flow:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import html as html_lib
 import json
 import os
 import re
@@ -447,7 +449,7 @@ def build_media_markdown(
         lines.append(f"[{Path(preview_rel).name}]({preview_rel})")
         lines.append("")
         lines.append(
-            f'<video src="{preview_rel}" controls preload="metadata" width="100%"></video>'
+            f'<video src="{html_lib.escape(preview_rel, quote=True)}" controls preload="metadata" width="100%"></video>'
         )
         lines.append("")
         if preview_bytes is not None:
@@ -862,10 +864,10 @@ def match_images_to_pictures(
     only when no candidates remain; prefer one image per picture.
     """
     # Unique candidates with pixel size
-    seen: set[int] = set()
+    seen: set[bytes] = set()
     candidates: list[dict] = []
     for url, ctype, body in captured:
-        h = hash(body)
+        h = hashlib.sha256(body).digest()
         if h in seen:
             continue
         seen.add(h)
@@ -2082,10 +2084,12 @@ def nested_originals_dir(parent_md: Path) -> Path:
     return parent_md.parent / f"{parent_md.stem}_files"
 
 
-def keep_downloaded_original(src: Path, originals_dir: Path) -> Path:
+def keep_downloaded_original(
+    src: Path, originals_dir: Path, *, dest_name: str | None = None
+) -> Path:
     """Copy a downloaded Office file into the durable originals directory."""
     originals_dir.mkdir(parents=True, exist_ok=True)
-    dest = originals_dir / src.name
+    dest = originals_dir / (dest_name or src.name)
     if src.resolve() != dest.resolve():
         shutil.copy2(src, dest)
     return dest
@@ -2101,6 +2105,15 @@ def append_original_links(md: str, pairs: list[tuple[str, str]]) -> str:
     return md
 
 
+def _find_existing_original(originals_dir: Path, stem: str) -> Path | None:
+    if not originals_dir.is_dir():
+        return None
+    for cand in sorted(originals_dir.glob(f"{stem}.*")):
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
 def expand_nested_otl_documents(
     raw: dict,
     parent_md: Path,
@@ -2111,6 +2124,7 @@ def expand_nested_otl_documents(
     convert_child=None,
     keep_work: bool = False,
     outputs: dict[str, Path] | None = None,
+    originals: dict[str, Path] | None = None,
 ) -> list[dict]:
     """Convert unique nested WPSDocument cards one level (or max_depth) down.
 
@@ -2131,6 +2145,7 @@ def expand_nested_otl_documents(
     original_pairs: list[tuple[str, str]] = []
     used_stems: set[str] = set()
     output_map = outputs if outputs is not None else {}
+    originals_map = originals if originals is not None else {}
     originals_dir = nested_originals_dir(parent_md)
 
     for card in iter_wps_document_cards(raw):
@@ -2163,7 +2178,11 @@ def expand_nested_otl_documents(
         if child_sid in visited:
             dest = output_map.get(child_sid)
             if dest is not None and dest.is_file():
-                replacements[child_sid] = relative_nested_path(dest, parent_md.parent)
+                md_rel = relative_nested_path(dest, parent_md.parent)
+                replacements[child_sid] = md_rel
+                kept = originals_map.get(child_sid)
+                if kept is not None and kept.is_file():
+                    original_pairs.append((md_rel, relative_nested_path(kept, parent_md.parent)))
                 reports.append(
                     {
                         "ok": True,
@@ -2193,7 +2212,12 @@ def expand_nested_otl_documents(
             visited.add(child_sid)
             output_map[child_sid] = dest
             used_stems.add(stem)
-            replacements[child_sid] = relative_nested_path(dest, parent_md.parent)
+            md_rel = relative_nested_path(dest, parent_md.parent)
+            replacements[child_sid] = md_rel
+            kept = _find_existing_original(originals_dir, stem)
+            if kept is not None:
+                originals_map[child_sid] = kept
+                original_pairs.append((md_rel, relative_nested_path(kept, parent_md.parent)))
             reports.append(
                 {
                     "ok": True,
@@ -2226,8 +2250,9 @@ def expand_nested_otl_documents(
             output_map[child_sid] = dest
             md_rel = relative_nested_path(dest, parent_md.parent)
             replacements[child_sid] = md_rel
-            kept = placed_original(child_result, originals_dir)
+            kept = placed_original(child_result, originals_dir, stem=stem)
             if kept is not None:
+                originals_map[child_sid] = kept
                 original_pairs.append((md_rel, relative_nested_path(kept, parent_md.parent)))
             reports.append(
                 {
@@ -2261,7 +2286,9 @@ def expand_nested_otl_documents(
     return reports
 
 
-def placed_original(result: object, originals_dir: Path) -> Path | None:
+def placed_original(
+    result: object, originals_dir: Path, *, stem: str | None = None
+) -> Path | None:
     """Copy a still-present Office download into ``originals_dir``."""
     if not isinstance(result, dict):
         return None
@@ -2271,7 +2298,8 @@ def placed_original(result: object, originals_dir: Path) -> Path | None:
     src = Path(str(raw))
     if not src.is_file():
         return None
-    return keep_downloaded_original(src, originals_dir)
+    dest_name = f"{stem}{src.suffix}" if stem else src.name
+    return keep_downloaded_original(src, originals_dir, dest_name=dest_name)
 
 
 def share_to_markdown(
@@ -2398,8 +2426,15 @@ def _share_to_markdown_body(
     result: dict = {"url": url, "share_id": sid, "mode": None, "output": str(output_md)}
     nested_otl_path: Path | None = None
 
-    with sync_playwright() as p:
+    def _close_quietly(b) -> None:
+        try:
+            b.close()
+        except Exception:
+            pass
+
+    with sync_playwright() as p, contextlib.ExitStack() as stack:
         browser = p.chromium.launch(channel="chrome", headless=True)
+        stack.callback(_close_quietly, browser)
         context = browser.new_context(storage_state=str(state))
 
         # --- link meta ---
@@ -2688,7 +2723,10 @@ def _share_to_markdown_body(
             result["mode"] = "office"
             result["source_file"] = str(downloaded)
             if originals_dir is not None:
-                result["original_file"] = str(keep_downloaded_original(downloaded, originals_dir))
+                dest_name = f"{output_md.stem}{downloaded.suffix}"
+                result["original_file"] = str(
+                    keep_downloaded_original(downloaded, originals_dir, dest_name=dest_name)
+                )
             browser.close()
             stats = convert_office(downloaded, output_md)
             result["convert"] = stats

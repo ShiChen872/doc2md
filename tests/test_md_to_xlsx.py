@@ -64,3 +64,22 @@ def test_write_sidecar_xlsx(tmp_path: Path):
     wb = load_workbook(dest)
     assert wb.sheetnames == ["清单"]
     assert wb["清单"]["A2"].value in (None, "")
+
+
+def test_iter_markdown_tables_skips_fenced_code_blocks():
+    md = (
+        "## 示例\n\n"
+        "```markdown\n"
+        "| col1 | col2 |\n"
+        "| --- | --- |\n"
+        "| a | b |\n"
+        "```\n\n"
+        "## 真实表\n\n"
+        "| 姓名 | 分数 |\n"
+        "| --- | --- |\n"
+        "| 张三 | 99 |\n"
+    )
+    tables = mtx.iter_markdown_tables(md)
+    assert len(tables) == 1
+    assert tables[0][0] == "真实表"
+    assert tables[0][1] == [["姓名", "分数"], ["张三", "99"]]

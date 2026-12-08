@@ -47,7 +47,7 @@ Comate install zip is `SKILL.md` + `scripts/` only. Use this list on that host. 
 - **白板** (`.kw`): screenshot the canvas. Handle before PPT (same slide viewer class).
 - **PDF 分享**: download denied → one image per web-viewer page + OCR.
 - **媒体视频**: original file is often blocked; with ffmpeg, remux the share-page HLS preview (transcoded, not the upload).
-- **OTL**: parse `open/otl` JSON. Nested file cards stay kdocs links unless `--recursive`.
+- **OTL**: parse `open/otl` JSON. Nested file cards stay kdocs links unless `--recursive`. Inline videos are saved as `video_NNN.mp4` (original mp4 from the play API; an m3u8 playlist is remuxed with ffmpeg and marked as a preview). A video that cannot be fetched stays as an HTML comment.
 - **飞书** `/board/` `/base/` `/sheets/` `/mindnotes/`: screenshot the visible viewer. Sheet / bitable previews also keep a 可见单元格 table when the grid exposes cell text. Polls and chat cards keep title and options when the snapshot has them. Public-share attachments are often missing.
 
 Local extra notes:

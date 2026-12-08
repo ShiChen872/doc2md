@@ -17,7 +17,9 @@ Flow:
   6. If blocked Word / writer (`.docx` / office_type=w): restore styles from the
      in-page document model (headings / tables / lists). Screenshot pages only
      if the model is missing.
-  7. If blocked / `.otl` intelligent doc: capture open/otl JSON + CDN / shapes raw images → Markdown
+  7. If blocked / `.otl` intelligent doc: capture open/otl JSON + CDN / shapes raw images.
+     Inline `video` nodes are saved as `video_NNN.mp4` (original when the play API
+     returns mp4; HLS playlists are remuxed with ffmpeg) → Markdown
   8. If `.dbt` / office_type=d (download notAllowType): screenshot each web-viewer sheet
   9. If blocked spreadsheet (`.xlsx` / `.ksheet` / office_type=s|k): screenshot each ET sheet tab
   10. If `.pof` / `.pom` / `.pos` (WPS 思维导图 / 流程图, ProcessOn iframe): screenshot each canvas
@@ -752,6 +754,194 @@ def fetch_images_by_source_keys(
         except Exception:
             out.append(None)
     return out
+
+
+def _otl_media_kind(url: str, body: bytes, ctype: str) -> str:
+    """Classify a play-API payload as mp4, m3u8, or empty."""
+    low = (ctype or "").lower()
+    path = url.split("?", 1)[0].lower()
+    head = body[:64].lstrip()
+    if "mpegurl" in low or path.endswith(".m3u8") or head.startswith(b"#EXTM3U"):
+        return "m3u8"
+    if len(body) >= 8 and body[4:8] == b"ftyp":
+        return "mp4"
+    if "mp4" in low or low.startswith("video/"):
+        return "mp4"
+    return ""
+
+
+def fetch_otl_media_map(
+    context,
+    *,
+    file_id: str,
+    link_id: str,
+    map_ids: list[str],
+    referer: str,
+) -> tuple[dict[str, dict], str]:
+    """POST outline media/url. Returns (map_id → entry, error).
+
+    The page sends ``{"map_ids": [...], "file_link_id": "..."}`` as text/plain.
+    Each entry may include ``original_url`` (upload) and ``media_url`` (playable).
+    """
+    ids = [m for m in map_ids if m]
+    if not file_id or not ids:
+        return {}, ""
+    payload = json.dumps({"map_ids": ids, "file_link_id": link_id}, ensure_ascii=False)
+    headers = {
+        "Content-Type": "text/plain;charset=UTF-8",
+        "Accept": "application/json",
+        "Origin": "https://365.kdocs.cn",
+        "Referer": referer,
+    }
+    last = ""
+    for host in ("https://365.kdocs.cn", "https://www.kdocs.cn"):
+        api = f"{host}/api/v3/office/outline/file/{file_id}/media/url"
+        try:
+            resp = context.request.post(api, data=payload, headers=headers, timeout=30000)
+        except Exception as exc:
+            last = str(exc)[:200]
+            continue
+        if resp.status != 200:
+            last = f"HTTP {resp.status}"
+            continue
+        try:
+            data = resp.json()
+        except Exception as exc:
+            last = str(exc)[:200]
+            continue
+        if isinstance(data, dict) and isinstance(data.get("data"), dict):
+            data = data["data"]
+        if isinstance(data, dict) and any(isinstance(v, dict) for v in data.values()):
+            return {str(k): v for k, v in data.items() if isinstance(v, dict)}, ""
+        last = "empty media map"
+    return {}, last or "media/url failed"
+
+
+def download_otl_videos(
+    context,
+    videos: list[dict],
+    *,
+    file_id: str,
+    link_id: str,
+    referer: str,
+    assets_dir: Path,
+    cookie_header: str,
+) -> tuple[dict[str, str], set[str], list[str]]:
+    """Save each OTL video as video_NNN.mp4. One failure does not stop the rest.
+
+    Prefer ``original_url`` (the upload). Fall back to ``media_url``. An m3u8
+    playlist is remuxed with ffmpeg and marked as a preview, not the upload.
+    """
+    from otl_to_md import video_keys
+
+    video_map: dict[str, str] = {}
+    preview_keys: set[str] = set()
+    errors: list[str] = []
+    if not videos:
+        return video_map, preview_keys, errors
+
+    groups: dict[str, list[str]] = {}
+    for attrs in videos:
+        fid = str(attrs.get("fileID") or file_id or "").strip()
+        mid = str(attrs.get("mapID") or attrs.get("sourceKey") or "").strip()
+        if not fid or not mid:
+            continue
+        bucket = groups.setdefault(fid, [])
+        if mid not in bucket:
+            bucket.append(mid)
+
+    media: dict[str, dict] = {}
+    for fid, ids in groups.items():
+        chunk, err = fetch_otl_media_map(
+            context,
+            file_id=fid,
+            link_id=link_id,
+            map_ids=ids,
+            referer=referer,
+        )
+        media.update(chunk)
+        if err and not chunk:
+            errors.append(f"media/url {fid}: {err}")
+
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    headers = {"Referer": referer, "Accept": "*/*"}
+
+    for index, attrs in enumerate(videos, 1):
+        title = str(attrs.get("title") or attrs.get("videoID") or f"video {index}").strip()
+        mid = str(attrs.get("mapID") or attrs.get("sourceKey") or "").strip()
+        entry = media.get(mid) if mid else None
+        if not isinstance(entry, dict):
+            entry = {}
+        candidates: list[tuple[str, str]] = []
+        for label in ("original_url", "media_url"):
+            raw_url = str(entry.get(label) or "").strip()
+            if raw_url:
+                candidates.append((label, raw_url))
+        dest = assets_dir / f"video_{index:03d}.mp4"
+        if not candidates:
+            reason = str(entry.get("fail_reason") or "").strip()
+            errors.append(f"{title}: no play url" + (f" ({reason})" if reason else ""))
+            continue
+
+        saved_kind = ""
+        attempt_errors: list[str] = []
+        for label, media_url in candidates:
+            path_only = media_url.split("?", 1)[0].lower()
+            if path_only.endswith(".m3u8"):
+                remux = remux_hls_with_ffmpeg(
+                    media_url,
+                    dest,
+                    cookie_header=cookie_header,
+                    referer=referer,
+                )
+                if remux.get("ok"):
+                    saved_kind = "m3u8"
+                    break
+                attempt_errors.append(f"{label} remux {str(remux.get('error') or '')[:180]}")
+                continue
+            try:
+                resp = context.request.get(media_url, headers=headers, timeout=180000)
+            except Exception as exc:
+                attempt_errors.append(f"{label} {str(exc)[:160]}")
+                continue
+            if resp.status not in {200, 206}:
+                attempt_errors.append(f"{label} HTTP {resp.status}")
+                continue
+            body = resp.body()
+            kind = _otl_media_kind(media_url, body, resp.headers.get("content-type") or "")
+            if kind == "m3u8":
+                remux = remux_hls_with_ffmpeg(
+                    media_url,
+                    dest,
+                    cookie_header=cookie_header,
+                    referer=referer,
+                )
+                if remux.get("ok"):
+                    saved_kind = "m3u8"
+                    break
+                attempt_errors.append(f"{label} remux {str(remux.get('error') or '')[:180]}")
+                continue
+            if kind == "mp4" and len(body) >= 1000:
+                dest.write_bytes(body)
+                saved_kind = "mp4"
+                break
+            attempt_errors.append(
+                f"{label} not a video ({resp.headers.get('content-type') or 'unknown'})"
+            )
+        if not saved_kind:
+            if dest.is_file():
+                try:
+                    dest.unlink()
+                except OSError:
+                    pass
+            detail = "; ".join(attempt_errors) or "download failed"
+            errors.append(f"{title}: {detail}")
+            continue
+        for key in video_keys(attrs):
+            video_map[key] = dest.name
+            if saved_kind == "m3u8":
+                preview_keys.add(key)
+    return video_map, preview_keys, errors
 
 
 def fill_images_cdn_or_shapes(
@@ -2413,7 +2603,7 @@ def _share_to_markdown_body(
     originals_dir: Path | None = None,
 ) -> dict:
     from playwright.sync_api import sync_playwright
-    from otl_to_md import convert_file, load_otl
+    from otl_to_md import convert_file, iter_otl_video_attrs, load_otl
 
     sid = extract_share_id(url)
     seen = visited if visited is not None else set()
@@ -3195,15 +3385,34 @@ def _share_to_markdown_body(
             result["shapes_keys"] = len(shapes_map)
             result["shapes_downloaded"] = sum(1 for x in shaped if x is not None)
 
-        browser.close()
-
-        aligned, order_name = fill_images_cdn_or_shapes(pictures, cdn_ordered, shaped)
-
         output_md = titled_output_md(output_md, fname, sid)
         result["output"] = str(output_md)
         assets_dir = output_md.parent / f"{output_md.stem}_assets"
         assets_dir.mkdir(parents=True, exist_ok=True)
-        sess.clear_generated_assets(assets_dir, patterns=("image_*",))
+        sess.clear_generated_assets(assets_dir, patterns=("image_*", "video_*"))
+
+        videos = iter_otl_video_attrs(parsed)
+        video_map: dict[str, str] = {}
+        video_preview: set[str] = set()
+        video_errors: list[str] = []
+        if videos:
+            try:
+                cookie_header = cookie_header_from_playwright(context.cookies())
+            except Exception:
+                cookie_header = ""
+            video_map, video_preview, video_errors = download_otl_videos(
+                context,
+                videos,
+                file_id=file_id,
+                link_id=sid,
+                referer=url,
+                assets_dir=assets_dir,
+                cookie_header=cookie_header,
+            )
+
+        browser.close()
+
+        aligned, order_name = fill_images_cdn_or_shapes(pictures, cdn_ordered, shaped)
 
         image_files: list[Path | None] = []
         saved = 0
@@ -3224,11 +3433,17 @@ def _share_to_markdown_body(
             assets_dir=assets_dir,
             image_files=image_files,
             source_url=url,
+            video_map=video_map,
+            video_preview_keys=video_preview,
         )
         result["mode"] = "otl"
         result["otl_json"] = str(otl_path)
         result["pictures_in_otl"] = len(pictures)
         result["images"] = saved
+        result["videos_in_otl"] = len(videos)
+        result["videos_saved"] = len({name for name in video_map.values() if name})
+        if video_errors:
+            result["video_errors"] = video_errors
         result["image_order"] = order_name
         result["convert"] = stats
         if max_depth > 0:

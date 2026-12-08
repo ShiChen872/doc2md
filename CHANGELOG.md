@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v0.4.39
+
+- OTL inline videos (`type: video`) download via outline `media/url` into `video_NNN.mp4` and are inserted at the node. The upload mp4 is preferred; an m3u8 playlist is remuxed with ffmpeg and marked as a preview. A failed video becomes an HTML comment and does not fail the document.
+
 ## v0.4.38
 
 - Nested expand keeps unique `{stem}` filenames in `{parent}_files/` when multiple cards share the same filename, and re-links existing originals when a converted child is reused.

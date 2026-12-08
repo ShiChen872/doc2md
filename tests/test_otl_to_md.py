@@ -649,3 +649,74 @@ def test_code_block_expands_fence_for_backticks():
     )
     md = otl.otl_to_markdown(raw)
     assert "````markdown\n```bash\necho hi\n```\n````" in md
+
+
+def _video(title: str, video_id: str, source_key: str) -> dict:
+    return {
+        "type": "video",
+        "attrs": {
+            "title": title,
+            "videoID": video_id,
+            "sourceKey": source_key,
+            "mapID": source_key,
+        },
+    }
+
+
+def test_videos_emit_in_document_order():
+    raw = _doc(
+        _video("案例视频.mp4", "vidA", "keyA"),
+        _para("中间"),
+        _video("宣传片.mp4", "vidB", "keyB"),
+    )
+    md = otl.otl_to_markdown(
+        raw,
+        assets_rel="demo_assets",
+        video_map={
+            "vidA": "video_001.mp4",
+            "keyA": "video_001.mp4",
+            "vidB": "video_002.mp4",
+            "keyB": "video_002.mp4",
+        },
+    )
+    first = md.index("[案例视频.mp4](demo_assets/video_001.mp4)")
+    mid = md.index("中间")
+    second = md.index("[宣传片.mp4](demo_assets/video_002.mp4)")
+    assert first < mid < second
+    assert '<video src="demo_assets/video_001.mp4" controls preload="metadata"' in md
+    assert '<video src="demo_assets/video_002.mp4" controls preload="metadata"' in md
+    assert "播放流转码" not in md
+
+
+def test_missing_video_is_a_comment():
+    raw = _doc(_video("缺文件.mp4", "vidZ", "keyZ"))
+    md = otl.otl_to_markdown(raw)
+    assert "<!-- missing video 1 缺文件.mp4 -->" in md
+    assert "<video" not in md
+
+
+def test_m3u8_video_is_marked_as_preview():
+    raw = _doc(_video("预览.mp4", "vidP", "keyP"))
+    md = otl.otl_to_markdown(
+        raw,
+        video_map={"vidP": "video_001.mp4"},
+        video_preview_keys={"vidP"},
+    )
+    assert "[预览.mp4](video_001.mp4)" in md
+    assert "<!-- 播放流转码，不是原始上传 -->" in md
+
+
+def test_table_cell_includes_video():
+    cell = {
+        "type": "outline-table-cell",
+        "content": [_video("单元格.mp4", "vidC", "keyC")],
+    }
+    raw = _doc(
+        {
+            "type": "outline-table",
+            "content": [{"type": "outline-table-row", "content": [cell]}],
+        }
+    )
+    md = otl.otl_to_markdown(raw, video_map={"keyC": "video_001.mp4"})
+    assert "video_001.mp4" in md
+    assert "<video" in md

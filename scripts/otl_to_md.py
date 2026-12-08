@@ -13,6 +13,7 @@ builds a key→file map from the OTL so emit order cannot shift assignments.
 from __future__ import annotations
 
 import argparse
+import html as html_lib
 import json
 import re
 import sys
@@ -200,9 +201,16 @@ def _circle_tile_markdown(
     image_names: list[str],
     pic_i: dict,
     assets_rel: str,
+    video_map: dict[str, str] | None = None,
+    video_preview_keys: set[str] | None = None,
+    vid_i: dict | None = None,
 ) -> str:
-    """Title text plus any pictures inside one CircleObjectTile."""
+    """Title text plus any pictures or videos inside one CircleObjectTile."""
     parts: list[str] = []
+    video_map = dict(video_map or {})
+    video_preview_keys = set(video_preview_keys or ())
+    if vid_i is None:
+        vid_i = {"n": 0}
     txt = render_inline(tile).strip()
     if txt:
         parts.append(txt.replace("|", "\\|"))
@@ -223,6 +231,19 @@ def _circle_tile_markdown(
                 if md:
                     parts.append(md.replace("|", "\\|"))
                 return
+            if n.get("type") == "video":
+                vid_i["n"] += 1
+                attrs = n.get("attrs") if isinstance(n.get("attrs"), dict) else {}
+                md = _video_markdown(
+                    attrs,
+                    video_map=video_map,
+                    video_preview_keys=video_preview_keys,
+                    assets_rel=assets_rel,
+                    n=vid_i["n"],
+                )
+                if md:
+                    parts.append(_video_markdown_inline(md))
+                return
             for c in n.get("content") or []:
                 walk(c)
         elif isinstance(n, list):
@@ -240,6 +261,9 @@ def circle_column_table(
     image_names: list[str] | None = None,
     pic_i: dict | None = None,
     assets_rel: str = "",
+    video_map: dict[str, str] | None = None,
+    video_preview_keys: set[str] | None = None,
+    vid_i: dict | None = None,
 ) -> list[str]:
     """WPS 分栏卡片 (CircleColumn) → one Markdown table row, title | value."""
     items = [
@@ -251,8 +275,12 @@ def circle_column_table(
         return []
     image_map = dict(image_map or {})
     image_names = list(image_names or [])
+    video_map = dict(video_map or {})
+    video_preview_keys = set(video_preview_keys or ())
     if pic_i is None:
         pic_i = {"n": 0}
+    if vid_i is None:
+        vid_i = {"n": 0}
     headers: list[str] = []
     bodies: list[str] = []
     for item in items:
@@ -266,6 +294,9 @@ def circle_column_table(
                 image_names=image_names,
                 pic_i=pic_i,
                 assets_rel=assets_rel,
+                video_map=video_map,
+                video_preview_keys=video_preview_keys,
+                vid_i=vid_i,
             )
             if piece:
                 tiles.append(piece)
@@ -381,6 +412,76 @@ def _picture_markdown(
     return f"<!-- missing picture {n} {img_id} -->"
 
 
+def video_keys(attrs: dict | None) -> list[str]:
+    """Stable lookup keys for a video node (videoID, sourceKey, mapID)."""
+    if not isinstance(attrs, dict):
+        return []
+    keys: list[str] = []
+    for field in ("videoID", "sourceKey", "mapID"):
+        value = str(attrs.get(field) or "").strip()
+        if value and value not in keys:
+            keys.append(value)
+    return keys
+
+
+def iter_otl_video_attrs(raw: dict) -> list[dict]:
+    """Return video attrs in full-tree document order."""
+    vids: list[dict] = []
+
+    def walk(n: object) -> None:
+        if isinstance(n, dict):
+            if n.get("type") == "video":
+                attrs = n.get("attrs") if isinstance(n.get("attrs"), dict) else {}
+                vids.append(attrs)
+            for v in n.values():
+                walk(v)
+        elif isinstance(n, list):
+            for item in n:
+                walk(item)
+
+    root = raw.get("content") if isinstance(raw, dict) else raw
+    walk(root)
+    return vids
+
+
+def _video_markdown(
+    attrs: dict,
+    *,
+    video_map: dict[str, str],
+    video_preview_keys: set[str],
+    assets_rel: str,
+    n: int,
+) -> str:
+    title = str(attrs.get("title") or attrs.get("videoID") or f"video {n}").strip()
+    name = ""
+    preview = False
+    for key in video_keys(attrs):
+        mapped = video_map.get(key) or ""
+        if mapped:
+            name = mapped
+            preview = key in video_preview_keys
+            break
+    if not name:
+        label = title or str(attrs.get("videoID") or attrs.get("sourceKey") or "")
+        return f"<!-- missing video {n} {label} -->"
+    rel = f"{assets_rel}/{name}" if assets_rel else name
+    safe_title = title.replace("[", "\\[").replace("]", "\\]")
+    src = html_lib.escape(rel, quote=True)
+    lines = [
+        f"[{safe_title}]({rel})",
+        "",
+        f'<video src="{src}" controls preload="metadata" width="100%"></video>',
+    ]
+    if preview:
+        lines.extend(["", "<!-- 播放流转码，不是原始上传 -->"])
+    return "\n".join(lines)
+
+
+def _video_markdown_inline(block: str) -> str:
+    """Pipe-safe single cell / card fragment."""
+    return block.replace("\n", "<br>").replace("|", "\\|")
+
+
 def _collect_cell_md(
     node: object,
     *,
@@ -388,9 +489,16 @@ def _collect_cell_md(
     image_names: list[str],
     pic_i: dict,
     assets_rel: str,
+    video_map: dict[str, str] | None = None,
+    video_preview_keys: set[str] | None = None,
+    vid_i: dict | None = None,
 ) -> str:
-    """Collect cell markdown: text + any pictures (keyed, not index-shifted)."""
+    """Collect cell markdown: text + any pictures or videos (keyed, not index-shifted)."""
     parts: list[str] = []
+    video_map = dict(video_map or {})
+    video_preview_keys = set(video_preview_keys or ())
+    if vid_i is None:
+        vid_i = {"n": 0}
 
     def walk(n: object) -> None:
         if isinstance(n, dict):
@@ -404,7 +512,7 @@ def _collect_cell_md(
                 if md:
                     parts.append(md)
                 for child in n.get("content") or []:
-                    if isinstance(child, dict) and child.get("type") == "picture":
+                    if isinstance(child, dict) and child.get("type") in {"picture", "video"}:
                         walk(child)
                 return
             if t == "outline-table":
@@ -427,6 +535,17 @@ def _collect_cell_md(
                 # Keep pipe-safe for table cells
                 parts.append(md.replace("|", "\\|"))
                 return
+            if t == "video":
+                vid_i["n"] += 1
+                md = _video_markdown(
+                    attrs,
+                    video_map=video_map,
+                    video_preview_keys=video_preview_keys,
+                    assets_rel=assets_rel,
+                    n=vid_i["n"],
+                )
+                parts.append(_video_markdown_inline(md))
+                return
             for c in n.get("content") or []:
                 walk(c)
         elif isinstance(n, list):
@@ -448,15 +567,22 @@ def otl_to_markdown(
     image_map: dict[str, str] | None = None,
     assets_rel: str = "",
     source_note: str | None = None,
+    video_map: dict[str, str] | None = None,
+    video_preview_keys: set[str] | None = None,
 ) -> str:
     """Convert parsed OTL JSON to Markdown text.
 
     Prefer `image_map` keyed by sourceKey/imgID. `image_names` remains as a
     legacy emit-order fallback when a key is missing from the map.
+    `video_map` is keyed by videoID / sourceKey / mapID. Keys in
+    `video_preview_keys` came from an HLS playlist, not the original upload.
     """
     image_names = list(image_names or [])
     image_map = dict(image_map or {})
+    video_map = dict(video_map or {})
+    video_preview_keys = set(video_preview_keys or ())
     pic_i = {"n": 0}
+    vid_i = {"n": 0}
     lines: list[str] = []
     list_state = {"kind": "", "n": 0}
     heading_list_counts: dict[str, int] = {}
@@ -501,6 +627,9 @@ def otl_to_markdown(
                 image_names=image_names,
                 pic_i=pic_i,
                 assets_rel=assets_rel,
+                video_map=video_map,
+                video_preview_keys=video_preview_keys,
+                vid_i=vid_i,
             )
             if col:
                 reset_list()
@@ -562,6 +691,9 @@ def otl_to_markdown(
                             image_names=image_names,
                             pic_i=pic_i,
                             assets_rel=assets_rel,
+                            video_map=video_map,
+                            video_preview_keys=video_preview_keys,
+                            vid_i=vid_i,
                         )
                     )
                 if cells:
@@ -581,10 +713,12 @@ def otl_to_markdown(
         if t == "paragraph":
             if lt and inline:
                 lines.append(list_prefix(lt) + inline)
-                return
-            if inline:
+            elif inline:
                 lines.append(inline)
                 lines.append("")
+            for child in node.get("content") or []:
+                if isinstance(child, dict) and child.get("type") == "video":
+                    emit(child, depth + 1)
             return
 
         if t == "picture":
@@ -597,6 +731,20 @@ def otl_to_markdown(
                     emit_index=pic_i["n"] - 1,
                     assets_rel=assets_rel,
                     n=pic_i["n"],
+                )
+            )
+            lines.append("")
+            return
+
+        if t == "video":
+            vid_i["n"] += 1
+            lines.append(
+                _video_markdown(
+                    attrs,
+                    video_map=video_map,
+                    video_preview_keys=video_preview_keys,
+                    assets_rel=assets_rel,
+                    n=vid_i["n"],
                 )
             )
             lines.append("")
@@ -692,6 +840,8 @@ def convert_file(
     image_files: list[Path | None] | None = None,
     source_url: str | None = None,
     image_map: dict[str, str] | None = None,
+    video_map: dict[str, str] | None = None,
+    video_preview_keys: set[str] | None = None,
 ) -> dict:
     raw = load_otl(input_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -736,24 +886,32 @@ def convert_file(
             f"> 说明: 正文由 open/otl JSON 解析；图片来自页面临时 CDN 或 /attachment/shapes raw（取更清晰的）。"
         )
 
+    resolved_videos = dict(video_map or {})
+    preview_keys = set(video_preview_keys or ())
     md = otl_to_markdown(
         raw,
         image_names=image_names,
         image_map=resolved_map,
         assets_rel=rel,
         source_note=note,
+        video_map=resolved_videos,
+        video_preview_keys=preview_keys,
     )
     output_path.write_text(md, encoding="utf-8")
 
     pic_count = len(iter_otl_picture_attrs(raw))
     saved = len({n for n in resolved_map.values() if n}) or sum(1 for n in image_names if n)
+    video_count = len(iter_otl_video_attrs(raw))
+    videos_saved = len({n for n in resolved_videos.values() if n})
 
     return {
         "input": str(input_path),
         "output": str(output_path),
-        "assets_dir": str(assets_dir) if saved else None,
+        "assets_dir": str(assets_dir) if (saved or videos_saved) else None,
         "pictures_in_otl": pic_count,
         "images_saved": saved,
+        "videos_in_otl": video_count,
+        "videos_saved": videos_saved,
         "markdown_chars": len(md),
     }
 

@@ -482,8 +482,28 @@ def test_share_meta_error_closed_is_not_login():
     err = wtm.share_meta_error({"result": "linkClosed"})
     assert isinstance(err, wtm.ShareClosed)
     assert "closed" in str(err).lower()
+    denied = wtm.share_meta_error({"result": "permissionDenied"})
+    assert isinstance(denied, wtm.SharePermission)
+    assert isinstance(wtm.share_meta_error({"result": "userNotLogin"}), wtm._SessionExpired)
     assert wtm.share_meta_error({"result": "apiRateLimitExceede"}) is None
     assert wtm.share_meta_error("nope") is None
+    missed = wtm.meta_gave_up(login=None, permission=None)
+    assert "not a login failure" in str(missed)
+    assert wtm.meta_gave_up(login=None, permission=denied) is denied
+
+
+def test_share_to_markdown_permission_does_not_prompt_login(tmp_path: Path, monkeypatch):
+    def fake_once(url, output, *, auto_login=True, **kwargs):
+        raise wtm.SharePermission("permissionDenied")
+
+    monkeypatch.setattr(wtm, "_share_to_markdown_once", fake_once)
+    monkeypatch.setattr(
+        wtm,
+        "interactive_wps_login",
+        lambda url: (_ for _ in ()).throw(AssertionError("should not login")),
+    )
+    with pytest.raises(wtm.SharePermission):
+        wtm.share_to_markdown("https://365.kdocs.cn/l/abc123", tmp_path / "out.md")
 
 
 def test_share_to_markdown_closed_does_not_prompt_login(tmp_path: Path, monkeypatch):

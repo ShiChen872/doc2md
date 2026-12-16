@@ -2545,13 +2545,43 @@ class ShareClosed(WpsError):
     """The share URL is closed. Logging in again will not open it."""
 
 
+class SharePermission(WpsError):
+    """The signed-in account cannot open this share. Logging in again will not grant it."""
+
+
+# API result codes that mean the session itself is missing or invalid.
+LOGIN_META_RESULTS = frozenset(
+    {"userNotLogin", "notLogin", "InvalidSid", "SessionExpired", "NeedLogin", "reLogin"}
+)
+
+
 def share_meta_error(payload: object) -> WpsError | None:
     """Classify a non-success link-meta body. None means try the next URL."""
     if not isinstance(payload, dict):
         return None
-    if str(payload.get("result") or "") == "linkClosed":
+    result = str(payload.get("result") or "")
+    if result == "linkClosed":
         return ShareClosed("Share link is closed. This URL no longer opens the file.")
+    if result == "permissionDenied":
+        return SharePermission(
+            "Current account cannot open this share (permissionDenied). "
+            "Logging in again will not grant access."
+        )
+    if result in LOGIN_META_RESULTS:
+        return _SessionExpired("WPS login is missing or invalid.")
     return None
+
+
+def meta_gave_up(*, login: WpsError | None, permission: WpsError | None) -> WpsError:
+    """Error when every share-meta URL failed. Login is only for an explicit login result."""
+    if login is not None:
+        return login
+    if permission is not None:
+        return permission
+    return WpsError(
+        "Failed to load share meta. The share API did not return the file. "
+        "This is not a login failure."
+    )
 
 
 def _share_to_markdown_once(
@@ -2632,6 +2662,8 @@ def _share_to_markdown_body(
         # drive.wps.cn works well for plus.wps.cn media shares.
         meta = None
         resolved_sid = sid
+        login_err: WpsError | None = None
+        permission_err: WpsError | None = None
         for cand in share_id_candidates(url):
             meta_urls = [
                 f"https://drive.wps.cn/api/v5/links/{cand}?review=true",
@@ -2656,24 +2688,25 @@ def _share_to_markdown_body(
                     payload = r.json()
                 except Exception:
                     payload = None
-                if r.status != 200:
-                    closed = share_meta_error(payload)
-                    if closed is not None:
-                        browser.close()
-                        raise closed
-                    continue
-                if not isinstance(payload, dict):
-                    continue
-                fi_try = payload.get("fileinfo") or {}
-                if fi_try.get("id") or fi_try.get("fname") or fi_try.get("name"):
-                    meta = payload
-                    resolved_sid = cand
-                    break
+                if isinstance(payload, dict) and r.status == 200:
+                    fi_try = payload.get("fileinfo") or {}
+                    if fi_try.get("id") or fi_try.get("fname") or fi_try.get("name"):
+                        meta = payload
+                        resolved_sid = cand
+                        break
+                err = share_meta_error(payload)
+                if isinstance(err, ShareClosed):
+                    browser.close()
+                    raise err
+                if isinstance(err, _SessionExpired):
+                    login_err = err
+                elif isinstance(err, SharePermission):
+                    permission_err = err
             if meta:
                 break
         if not meta:
             browser.close()
-            raise _SessionExpired()
+            raise meta_gave_up(login=login_err, permission=permission_err)
 
         sid = resolved_sid
         result["share_id"] = sid
@@ -3532,6 +3565,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"nested.{i}: {item}")
         else:
             print(f"{k}: {v}")
+    written = Path(str(result.get("output") or args.output))
+    if written.is_file():
+        from calibrate import emit_calibration
+
+        emit_calibration(written, result)
     return 0
 
 

@@ -31,9 +31,10 @@ Replace `<this-skill>` with this skill directory (e.g. `~/.agents/skills/doc2md`
 1. Run the unified CLI `doc2md.py`. It classifies a local path vs a WPS vs Feishu URL.
 2. A missing or expired WPS/Feishu session opens Chrome so the user can log in. CI may pass `--no-login`.
 3. After conversion, report image counts and confirm `*_assets/` beside the `.md`.
-4. If the user asks for HTML / 网页预览稿, also pass `--html` (handbook-style sidecar `.html`, same assets; PPT / page decks become per-page talk cards). Keep the `.md`.
-5. If the user asks for Excel / 表格更好看, also pass `--xlsx` (one sheet per Markdown table). Keep the `.md`. This rebuilds tables; it does not restore merges or dropdowns.
-6. PDF: only if the user asks, run `md_to_pdf.py`. Chrome is default; for 品牌样式 / Typst add `--engine typst --theme brand`.
+4. Read `{stem}_校准.md` beside the Markdown. Tell the user every「需要处理」item and its suggested action. `OK` only means the convert finished; it does not mean the body is aligned or that the original file was saved. The note does not rewrite the Markdown.
+5. If the user asks for HTML / 网页预览稿, also pass `--html` (handbook-style sidecar `.html`, same assets; PPT / page decks become per-page talk cards). Keep the `.md`.
+6. If the user asks for Excel / 表格更好看, also pass `--xlsx` (one sheet per Markdown table). Keep the `.md`. This rebuilds tables; it does not restore merges or dropdowns.
+7. PDF: only if the user asks, run `md_to_pdf.py`. Chrome is default; for 品牌样式 / Typst add `--engine typst --theme brand`.
 
 ## Type notes
 
@@ -77,6 +78,7 @@ A non-empty custom `--assets-dir` is not glob-wiped unless `--force-clean`.
 | Script | Role |
 |--------|------|
 | `doc2md.py` | **Unified CLI** — classify path/URL then convert |
+| `calibrate.py` | After convert: `{stem}_校准.md` (originals, alignment, duplicates). Does not rewrite the body |
 | `convert.py` | Local Office/PDF/HTML/OTL-JSON → Markdown |
 | `wps_to_md.py` / `wps_login.py` | WPS share → Markdown; headed login |
 | `feishu_to_md.py` / `feishu_login.py` | Feishu/Lark URL → Markdown; headed login |

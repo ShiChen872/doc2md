@@ -13,6 +13,8 @@ Read this when converting a kdocs / 365.kdocs / plus.wps.cn share, a `.otl` dump
 
 Session: `~/.config/doc2md/wps_storage_state.json` (Playwright; directory 0700, file 0600).
 
+A successful convert also writes `{stem}_校准.md` beside the Markdown. That note lists originals that were not downloaded, misaligned tables, and duplicates. The body is not rewritten. See SKILL.md.
+
 `--keep-work` keeps `.doc2md_work_*` beside the Markdown (OTL JSON / stream URLs). Default is a temp dir, deleted after convert.
 
 ## Type notes

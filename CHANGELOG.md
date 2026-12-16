@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## v0.4.40
+
+- After a successful convert, write `{stem}_校准.md` beside the Markdown. It lists originals that were not downloaded, misaligned or broken tables, leftover share links, and duplicate images or copies of the same share. The Markdown body is not rewritten. `OK` only means the convert finished.
+- WPS share meta opens Chrome only when the session file is missing or the API result is an explicit login failure (`userNotLogin` and the same class). `permissionDenied` and a meta request that never returns the file do not open a login window. `linkClosed` is unchanged.
+
 ## v0.4.39
 
 - OTL inline videos (`type: video`) download via outline `media/url` into `video_NNN.mp4` and are inserted at the node. The upload mp4 is preferred; an m3u8 playlist is remuxed with ffmpeg and marked as a preview. A failed video becomes an HTML comment and does not fail the document.

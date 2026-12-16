@@ -85,6 +85,14 @@ def default_output(raw: str, kind: Kind) -> Path:
     return Path.cwd() / f"feishu_{info['token']}.md"
 
 
+def _emit_calibration(written: Path, result: dict | None) -> None:
+    if not written.is_file():
+        return
+    from calibrate import emit_calibration
+
+    emit_calibration(written, result)
+
+
 def _print_result(payload: object) -> None:
     if not isinstance(payload, dict):
         print(payload)
@@ -118,6 +126,7 @@ def run_convert(
     print("route: local")
     _print_result(stats)
     written = Path(str(stats.get("output") or output)) if isinstance(stats, dict) else output
+    _emit_calibration(written, stats if isinstance(stats, dict) else None)
     return 0, written if written.is_file() else output
 
 
@@ -148,6 +157,7 @@ def run_wps(
     print("route: wps")
     _print_result(result)
     written = Path(str(result.get("output") or output))
+    _emit_calibration(written, result if isinstance(result, dict) else None)
     return 0, written
 
 
@@ -182,6 +192,7 @@ def run_feishu(
     print("route: feishu")
     _print_result(result)
     written = Path(str(result.get("output") or output))
+    _emit_calibration(written, result if isinstance(result, dict) else None)
     return 0, written
 
 

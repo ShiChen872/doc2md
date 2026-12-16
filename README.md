@@ -63,6 +63,8 @@ If a WPS or Feishu session is missing or expired, a Chrome window opens for you 
 
 WPS OTL nested file cards stay as kdocs links by default. Pass `--recursive` (or `--max-depth N`) to convert those children into `{stem}_nested/*.md`.
 
+A successful convert writes `{stem}_校准.md` next to the Markdown (originals not downloaded, broken tables, duplicates). The body is not changed.
+
 `--html` writes `out.html` beside the Markdown (same `*_assets/`). It is a reading view, not a layout-accurate export.
 
 Agents (Cursor / Codex / Comate) should run `doc2md.py` for conversion to Markdown. Do not call WPS official APIs, replay `WPS_SID`, or drive Chrome/WPS with AppleScript. Run `md_to_pdf.py` only when the user asks for a PDF. Pass `--html` only when they ask for an HTML reading view.
@@ -129,6 +131,7 @@ The config directory is `0700` and session files are `0600`. Plaintext `*_cookie
 | Script | Role |
 |--------|------|
 | `doc2md.py` | Unified CLI (local / WPS / Feishu) |
+| `calibrate.py` | Calibration note `{stem}_校准.md` for an existing Markdown file |
 | `convert.py` | Local Office/PDF/OTL-JSON → Markdown |
 | `wps_login.py` | Headed Chrome login |
 | `wps_to_md.py` | Share URL → Markdown |
@@ -157,7 +160,7 @@ The cloud package is **slim**: `SKILL.md` + `scripts/` only (`references/` stays
 `pack-comate.sh` injects `display_name: 文档转Markdown` into the zipped `SKILL.md` (git source stays validator-clean).
 
 ```bash
-./pack-comate.sh 0.4.39 /path/to/doc2md-0.4.39-comate.zip
+./pack-comate.sh 0.4.40 /path/to/doc2md-0.4.40-comate.zip
 ```
 
 GitHub source still includes `tests/` and `references/` (clone + pytest). Do not pack `tests/`, `README.md`, `CHANGELOG.md`, `references/`, or `agents/` into the Comate zip.

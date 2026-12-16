@@ -29,10 +29,14 @@ sys.path.insert(0, str(SCRIPTS))
 
 from wps_to_md import (  # noqa: E402
     WpsError,
+    _SessionExpired,
     extract_share_id as extract_share_id_strict,
+    meta_gave_up,
     normalize_url as normalize_share_url,
     share_id_candidates,
     share_meta_error,
+    ShareClosed,
+    SharePermission,
 )
 
 SAFE_NAME_RE = re.compile(r"[^\w.\u4e00-\u9fff\-]+")
@@ -98,6 +102,8 @@ def download_share(url: str, output: Path | None, *, auto_login: bool = True) ->
 
         meta = None
         resolved_sid = sid
+        login_err: WpsError | None = None
+        permission_err: WpsError | None = None
         for cand in share_id_candidates(url):
             for mu in (
                 f"https://drive.wps.cn/api/v5/links/{cand}?review=true",
@@ -121,23 +127,23 @@ def download_share(url: str, output: Path | None, *, auto_login: bool = True) ->
                     payload = r.json()
                 except Exception:
                     payload = None
-                if r.status != 200:
-                    closed = share_meta_error(payload)
-                    if closed is not None:
-                        raise WpsDownloadError(str(closed))
-                    continue
-                if isinstance(payload, dict) and (
-                    (payload.get("fileinfo") or {}).get("id")
-                    or (payload.get("fileinfo") or {}).get("fname")
-                    or (payload.get("fileinfo") or {}).get("name")
-                ):
-                    meta = payload
-                    resolved_sid = cand
-                    break
+                if isinstance(payload, dict) and r.status == 200:
+                    fi_try = payload.get("fileinfo") or {}
+                    if fi_try.get("id") or fi_try.get("fname") or fi_try.get("name"):
+                        meta = payload
+                        resolved_sid = cand
+                        break
+                err = share_meta_error(payload)
+                if isinstance(err, ShareClosed):
+                    raise WpsDownloadError(str(err))
+                if isinstance(err, _SessionExpired):
+                    login_err = err
+                elif isinstance(err, SharePermission):
+                    permission_err = err
             if meta:
                 break
         if not meta:
-            raise WpsDownloadError("Failed to load share meta. Re-run wps_login.py.")
+            raise WpsDownloadError(str(meta_gave_up(login=login_err, permission=permission_err)))
         sid = resolved_sid
 
         fi = meta.get("fileinfo") or {}
